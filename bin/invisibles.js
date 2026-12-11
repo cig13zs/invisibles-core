@@ -180,17 +180,33 @@ function allowedBy(config, f) {
 const FATAL = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 const LOSSY = new TextDecoder('utf-8', { ignoreBOM: true });
 
-// decode(buffer, name) -> { text, invalid } or { binary: true }.
-// Files with a text name are always checked, even with NUL bytes or broken
-// UTF-8, so a code file can't dodge the check by looking binary.
-function decode(buf, name) {
+// Share of control bytes (other than tab, newline, CR and form feed) in the
+// first 8000 bytes. Images, archives and fonts are full of them; a script
+// with one planted NUL byte is not.
+function looksBinary(buf) {
   const head = buf.subarray(0, 8000);
+  if (!head.includes(0)) return false;
+  let odd = 0;
+  for (const b of head) if (b < 0x20 && b !== 9 && b !== 10 && b !== 13 && b !== 12) odd++;
+  return odd / head.length > 0.1;
+}
+
+// decode(buffer, name) -> { text, invalid } or { binary: true }.
+// Only a file that really looks binary is skipped, and never one with a text
+// name, so a script can't dodge the check with a NUL byte or broken UTF-8.
+// Text that isn't valid UTF-8 is read anyway and reported.
+function decode(buf, name) {
+  // UTF-16 with a byte-order mark (Windows .reg, .rc and some .txt files).
+  if (buf.length >= 2 && ((buf[0] === 0xFF && buf[1] === 0xFE) || (buf[0] === 0xFE && buf[1] === 0xFF))) {
+    try {
+      const enc = buf[0] === 0xFF ? 'utf-16le' : 'utf-16be';
+      return { text: '\uFEFF' + new TextDecoder(enc, { fatal: true }).decode(buf), invalid: false };
+    } catch { /* not really UTF-16: fall through */ }
+  }
+  if (looksBinary(buf) && !isTextName(name)) return { binary: true };
   try {
-    const text = FATAL.decode(buf);
-    if (head.includes(0) && !isTextName(name)) return { binary: true };
-    return { text, invalid: false };
+    return { text: FATAL.decode(buf), invalid: false };
   } catch {
-    if (!isTextName(name)) return { binary: true };
     return { text: LOSSY.decode(buf), invalid: true };
   }
 }
@@ -239,16 +255,25 @@ function check(opts) {
     } catch (err) {
       throw new Error(`git diff ${range} failed: ${String(err.stderr || err.message).trim()}`);
     }
-    const { files, binary } = parseDiff(diff);
-    const paths = [...new Set([...files.keys(), ...binary])];
-    for (const file of paths) {
+    const { files, text } = parseDiff(diff);
+    // The list of changed files comes from git itself, NUL-separated, so no
+    // file name can be mistaken for another. A changed file whose added lines
+    // the diff doesn't show (git calls it binary) is checked whole.
+    let names;
+    try {
+      names = git(['-c', 'core.quotePath=false', 'diff', '--name-only', '-z', '--no-renames',
+        '--diff-filter=d', '--no-ext-diff', range, '--'], top).split('\0').filter(Boolean);
+    } catch (err) {
+      throw new Error(`git diff ${range} failed: ${String(err.stderr || err.message).trim()}`);
+    }
+    for (const file of names) {
       if (ignored(file, config)) { state.ignored++; continue; }
+      if (text.has(file) && !files.has(file)) continue; // only lines removed
       const buf = readRevision(top, right, file, state);
       if (!buf) continue;
       const decoded = decode(buf, file);
       if (decoded.binary) { state.skipped.push(file); continue; }
-      // A file git shows as binary (for example through .gitattributes) is checked whole.
-      add(file, decoded.text, decoded.invalid, binary.has(file) ? undefined : files.get(file));
+      add(file, decoded.text, decoded.invalid, files.has(file) ? files.get(file) : undefined);
     }
   } else if (flags.has('--all')) {
     const top = toplevel();
@@ -300,7 +325,7 @@ function walk(dir, config, state, add) {
     for (const entry of entries) {
       const full = path.join(current, entry.name);
       const rel = posix(path.relative(process.cwd(), full));
-      if (ignored(rel, config) || ignored(rel + '/', config)) { state.ignored++; continue; }
+      if (ignored(rel, config, true) || ignored(rel + '/', config, true)) { state.ignored++; continue; }
       if (entry.isDirectory()) stack.push(full);
       else if (entry.isFile()) readAndCheck(full, rel, state, add);
       // Symlinks are not followed.

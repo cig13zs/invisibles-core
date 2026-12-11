@@ -237,3 +237,61 @@ test('ES module import works by package name', async () => {
   assert.equal(spawnSync(process.execPath, ['m.mjs'], { cwd: dir, encoding: 'utf8' }).stdout.trim(), '1 1 function');
   assert.equal(spawnSync(process.execPath, ['c.cjs'], { cwd: dir, encoding: 'utf8' }).stdout.trim(), 'function');
 });
+
+// Second round of simulated reviews.
+
+test('a script with a NUL byte or broken UTF-8 and no extension is still checked', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-'));
+  const a = path.join(dir, 'deploy');
+  fs.writeFileSync(a, Buffer.concat([Buffer.from('#!/bin/sh\n\0\nrm -rf /tmp/x\u202E\n'), Buffer.from([0xff, 0x0a])]));
+  const r = run(['check', a]);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /deploy:3:/);
+  assert.match(r.stdout, /Not valid UTF-8/);
+  const png = path.join(dir, 'logo');
+  fs.writeFileSync(png, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]));
+  assert.equal(run(['check', png]).status, 0);
+});
+
+test('UTF-16 files with a byte-order mark are decoded', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-'));
+  const f = path.join(dir, 'setup.reg');
+  fs.writeFileSync(f, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from('ok=1\r\nbad=\u200B\r\n', 'utf16le')]));
+  const r = run(['check', f]);
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /setup\.reg:2:5:/);
+});
+
+test('--all and --diff check a committed node_modules; a folder walk skips it', () => {
+  const r0 = repo();
+  r0.write('a.js', 'ok();\n');
+  r0.commit('base');
+  r0.write('vendor/node_modules/x/index.js', 'evil\u200B();\n');
+  r0.commit('vendored');
+  assert.equal(run(['check', '--all'], { cwd: r0.dir }).status, 1);
+  assert.equal(run(['check', '--diff', 'HEAD~1..HEAD'], { cwd: r0.dir }).status, 1);
+  assert.equal(run(['check', '.'], { cwd: r0.dir }).status, 0);
+});
+
+test('--diff: a file name with " and " in it cannot hide another change', () => {
+  const r0 = repo();
+  r0.write('a.js', 'ok();\n');
+  r0.commit('base');
+  r0.write('x and a.js differ.bin', Buffer.from([0, 1, 2, 3, 0, 1, 2, 3, 0, 1]));
+  r0.write('real.bin', Buffer.from('payload\u202E\0\n'));
+  r0.git('-c', 'core.attributesFile=/dev/null', 'add', '-A');
+  r0.commit('both');
+  const r = run(['check', '--diff', 'HEAD~1..HEAD'], { cwd: r0.dir });
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /real\.bin:1:/);
+});
+
+test('--diff: a file with only removed lines is not reported', () => {
+  const r0 = repo();
+  r0.write('a.js', 'old\u200B();\nkeep();\n');
+  r0.commit('base');
+  r0.write('a.js', 'keep();\n');
+  r0.commit('remove');
+  const r = run(['check', '--diff', 'HEAD~1..HEAD'], { cwd: r0.dir });
+  assert.equal(r.status, 0);
+});

@@ -395,7 +395,12 @@
     0x039A: 'K', 0x039C: 'M', 0x039D: 'N', 0x039F: 'O', 0x03A1: 'P', 0x03A4: 'T',
     0x03A7: 'X', 0x03A5: 'Y', 0x03BF: 'o', 0x03B9: 'i', 0x03C1: 'p',
     0x04BB: 'h', 0x0501: 'd', 0x051B: 'q', 0x051D: 'w', 0x0585: 'o', 0x03BD: 'v',
-    0x04AE: 'Y', 0x0261: 'g'
+    0x04AE: 'Y', 0x0261: 'g', 0x0251: 'a',
+    0x0578: 'n', 0x057D: 'u', 0x0570: 'h', 0x0581: 'g', 0x0584: 'p', 0x0575: 'j',
+    0x13A0: 'D', 0x13A1: 'R', 0x13A2: 'T', 0x13A9: 'Y', 0x13AA: 'A', 0x13AB: 'J', 0x13AC: 'E',
+    0x13B3: 'W', 0x13B7: 'M', 0x13BB: 'H', 0x13BD: 'Y', 0x13C0: 'G', 0x13C2: 'h', 0x13C3: 'Z',
+    0x13CF: 'b', 0x13D2: 'R', 0x13D4: 'W', 0x13D5: 'S', 0x13D9: 'V', 0x13DA: 'S', 0x13DE: 'L',
+    0x13DF: 'C', 0x13E2: 'P', 0x13E6: 'K'
   };
 
   function confusable(cp) {
@@ -405,6 +410,12 @@
     if (cp >= 0xFF41 && cp <= 0xFF5A) return { to: String.fromCharCode(cp - 0xFF41 + 97), kind: 'compat', name: 'Fullwidth Latin letter' };
     var math = mathLatin(cp);
     if (math) return { to: math, kind: 'compat', name: 'Mathematical Latin letter' };
+    // Anything else that compatibility normalization turns into one ASCII
+    // letter or digit: the Kelvin sign, Roman numerals, circled and small letters.
+    if (cp > 0x7F && cp !== 0x0130 && cp !== 0x0131) {
+      var n = String.fromCodePoint(cp).normalize('NFKC');
+      if (n.length === 1 && /[A-Za-z0-9]/.test(n)) return { to: n, kind: 'compat', name: 'Look-alike ' + n };
+    }
     return null;
   }
 
@@ -683,17 +694,40 @@
   // with any Latin letter is checked for look-alike letters, so user_\u0430dmin
   // and process.env.SECR\u0415T are caught while a Russian string stays quiet.
   var TOKEN_RE = /[\p{L}\p{N}\p{M}_$]+/gu;
+  // A token is also flagged when every letter in it is a look-alike (two or
+  // more), so a name spelled wholly in Cyrillic, such as "accessKey", is caught.
+  var ASCIIISH = /^[A-Za-z0-9_$]+$/;
   function tokenHits(content) {
     var hits = [];
     TOKEN_RE.lastIndex = 0;
     var t;
     while ((t = TOKEN_RE.exec(content))) {
       var res = wordHits(t[0]);
-      if (!res.length) continue;
-      hits.push({ index: t.index + res[0].indexInWord, hit: res[0], token: t[0], tokenIndex: t.index });
+      var compatOnly = false;
+      if (!res.length) {
+        var skel = skeletonOf(t[0]);
+        if (skel !== t[0] && ASCIIISH.test(skel)) {
+          var count = 0, first = null;
+          for (var idx = 0; idx < t[0].length; ) {
+            var cp = t[0].codePointAt(idx);
+            var mapped = confusable(cp);
+            if (mapped) {
+              count++;
+              if (!first) first = { cp: cp, indexInWord: idx, hex: hex(cp), name: mapped.name, looksLike: mapped.to, kind: mapped.kind };
+            }
+            idx += cp > 0xFFFF ? 2 : 1;
+          }
+          if (count >= 2) res = [first];
+        }
+        if (!res.length) continue;
+      }
+      compatOnly = !/[A-Za-z]/.test(t[0]) && res.every(function (h) { return h.kind === 'compat'; });
+      hits.push({ index: t.index + res[0].indexInWord, hit: res[0], token: t[0], tokenIndex: t.index, compatOnly: compatOnly });
     }
     return hits;
   }
+  // Fullwidth letters and digits are ordinary in Chinese, Japanese and Korean text.
+  var CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u3000-\u303F\uFF01-\uFF0F\uFF1A-\uFF20]/u;
 
   // reviewCode(text, options) -> review of pasted source or a unified diff.
   // options.limit caps the number of findings (default 30; pass Infinity for all).
@@ -794,21 +828,32 @@
       if (codeLine && findings.length < limit && /[^\u0000-\u007F]/.test(content)) {
         var shift = added ? 1 : 0;
         var tokens = tokenHits(content);
+        var hosts = homoglyphs(content).urls;
+        var cjk = CJK.test(content);
         tokens.forEach(function (t) {
           if (findings.length >= limit) return;
-          findings.push({
+          var inHost = null;
+          for (var q = 0; q < hosts.length; q++) {
+            if (t.tokenIndex >= hosts[q].index && t.tokenIndex < hosts[q].index + hosts[q].raw.length) inHost = hosts[q];
+          }
+          var finding = {
             line: lineIndex + 1,
             column: shift + t.index + 1,
-            severity: 'high',
+            severity: t.compatOnly && cjk && !inHost ? 'medium' : 'high',
             kind: 'homoglyph',
             hex: t.hit.hex,
             name: t.hit.name,
             message: 'Look-alike letter ' + t.hit.hex + '. "' + t.token.slice(0, 80) + '" reads as "' +
               skeletonOf(t.token).slice(0, 80) + '", and it is not that spelling.'
-          });
+          };
+          if (inHost) {
+            finding.host = inHost.ascii;
+            finding.message += ' The hostname "' + inHost.host + '" is really ' + inHost.ascii + '.';
+          }
+          findings.push(finding);
         });
         // Hostnames made only of look-alike letters (no Latin letter to compare against).
-        homoglyphs(content).urls.forEach(function (u) {
+        hosts.forEach(function (u) {
           if (findings.length >= limit) return;
           for (var k = 0; k < tokens.length; k++) {
             if (tokens[k].index >= u.index && tokens[k].index < u.index + u.raw.length) return;
@@ -825,6 +870,7 @@
             column: shift + at + 1,
             severity: 'high',
             kind: 'homoglyph',
+            host: u.ascii,
             hex: letter.hex,
             name: letter.name,
             message: 'Look-alike letters in the hostname "' + u.host + '". It reads as "' + u.skeleton +

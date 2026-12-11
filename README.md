@@ -63,10 +63,16 @@ With `pull_request_target`, check out the pull request head (`ref: ${{ github.ev
 Each file gets the rules that fit it, by name:
 
 - **agent**: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/`, `.cursorrules`, `.windsurfrules`, `.clinerules`, `.github/copilot-instructions.md`, `.github/prompts/`, `*.prompt.md`, `*.instructions.md`, `SKILL.md`, `.claude/`, `.mcp.json`, `mcp.json`, `llms.txt` and similar. Every hidden character is high, because an agent reads what a reviewer can't see.
-- **prose**: Markdown, text, docs and translation files (`*.po`, `*.xliff`, `locales/`, `i18n/` and similar). Directional marks, no-break spaces, paired isolates and joiners that languages need are left alone. Overrides and hidden payloads still count.
+- **prose**: Markdown, text, docs and translation files (`*.po`, `*.xliff`, `locales/`, `i18n/` and similar). Directional marks, no-break spaces, soft hyphens, isolates around right-to-left words, and joiners that languages need are left alone. Overrides, hidden payloads and look-alike hostnames still count. Build files with a `.txt` name, such as `CMakeLists.txt` and `requirements.txt`, are code.
 - **code**: everything else.
 
-It always leaves alone: emoji built with joiners and selectors, tabs and CRLF line endings, a byte-order mark at the start of a file, joiners inside Persian, Arabic or Indic words, and Russian or Greek text that has no Latin letter in the same word.
+It always leaves alone: emoji built with joiners and selectors, tabs and CRLF line endings, a byte-order mark at the start of a file, joiners inside Persian, Arabic or Indic words, word breaks in Thai, Lao, Khmer and Burmese, one variation selector after a Chinese character, a form feed at the start of a line, and Russian or Greek text that has no Latin letter in the same word. Fullwidth letters and digits beside Chinese, Japanese or Korean text are only medium.
+
+A name spelled only in look-alike letters (all Cyrillic `accessKey`) is still caught. If you write variable names in Greek on purpose, as some Julia and math code does, allow them:
+
+```json
+{ "allow": [{ "chars": ["U+03B1", "U+03BD"], "paths": ["src/**/*.jl"], "reason": "Greek math names" }] }
+```
 
 ## Settings
 
@@ -83,7 +89,7 @@ Put `.invisibles.json` at the top of your repository:
 }
 ```
 
-- `ignore`: paths not to check (`node_modules` and `.git` never are).
+- `ignore`: paths not to check. When you check a folder, `node_modules` and `.git` are skipped too; files git tracks are always checked, even in a committed `node_modules`.
 - `code`, `prose`, `agent`: put paths under a set of rules, ahead of the defaults.
 - `allow`: characters that are fine, optionally only in some paths. Each entry needs a `reason`.
 

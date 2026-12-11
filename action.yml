@@ -46,6 +46,12 @@ runs:
         if [ -n "$INPUT_SARIF" ]; then args+=(--sarif "$INPUT_SARIF"); fi
 
         base="$INPUT_BASE"
+        # A ref or SHA only: nothing that git could read as an option, and no
+        # characters that could change a workflow command.
+        if [ -n "$base" ] && ! printf '%s' "$base" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._/@^~-]{0,254}$'; then
+          echo "::error title=Invisibles::The base input must be a branch, tag or commit SHA."
+          exit 2
+        fi
         if [ -z "$base" ]; then
           case "$EVENT_NAME" in
             pull_request|pull_request_target) base="$PR_BASE" ;;
@@ -64,7 +70,7 @@ runs:
         fi
 
         if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-          if ! git fetch --no-tags --depth=1 origin "$base" 2>/dev/null; then
+          if ! git fetch --no-tags --depth=1 --end-of-options origin "$base" 2>/dev/null; then
             if [ -n "$INPUT_BASE" ]; then
               echo "::error title=Invisibles::Could not fetch the base \"$base\". Check the base input, or use fetch-depth: 0 in actions/checkout."
               exit 2

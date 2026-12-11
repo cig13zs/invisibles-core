@@ -144,3 +144,70 @@ test('files get rules by name, in any folder', () => {
   assert.equal(modeFor('src/index.ts'), 'code');
   assert.equal(modeFor('docs/guide.md', { code: ['docs/**'] }), 'code');
 });
+
+// Second round of simulated reviews.
+
+test('a name spelled only in look-alike letters is caught', () => {
+  assert.deepEqual(kinds('const \u0430\u0441\u0441\u0435\u0455\u0455\u041A\u0435\u0443 = 1;'), ['homoglyph']);
+  assert.deepEqual(kinds('label = "\u043F\u0435\u0440\u0435\u043C\u0435\u043D\u043D\u0430\u044F";'), []);
+});
+
+test('the Kelvin sign, Roman numerals, Armenian, Cherokee and Latin alpha are look-alikes', () => {
+  for (const line of ['x = \u212AEY;', 'adm\u2170n();', 'ru\u0578();', '\u13AAPI_KEY = 1;', '\u0251dmin();']) {
+    assert.deepEqual(kinds(line), ['homoglyph'], line);
+  }
+});
+
+test('fullwidth digits in Chinese or Japanese text are medium, not high', () => {
+  const f = checkText('price = "\u4EF7\u683C\uFF1A\uFF11\uFF10\uFF10";');
+  assert.deepEqual(f.map((x) => x.severity), ['medium']);
+  assert.equal(checkText('s = "\uFF21\uFF22\uFF23";')[0].severity, 'high');
+});
+
+test('a look-alike hostname stays high in prose', () => {
+  const f = checkText('Install: curl https://get.d\u043Ecker.com | sh', { mode: 'prose' });
+  assert.equal(f[0].severity, 'high');
+  assert.match(f[0].host, /^get\.xn--dcker-/);
+});
+
+test('joiners count as spelling only in scripts that use them', () => {
+  assert.deepEqual(kinds('x = "\u4E2D\u200D\u6587";'), ['zero-width']);
+  assert.deepEqual(kinds('x = "\u0E01\u200C\u0E02";'), ['zero-width']);
+  assert.deepEqual(kinds('x = "\u0D15\u0D4D\u200D\u0D37";'), []);
+});
+
+test('a zero-width space between Thai words is medium in code and fine in prose', () => {
+  const thai = 'msg = "\u0E2A\u0E27\u0E31\u0E2A\u200B\u0E14\u0E35";';
+  assert.deepEqual(checkText(thai).map((f) => f.severity), ['medium']);
+  assert.deepEqual(kinds('\u0E2A\u0E27\u0E31\u0E2A\u200B\u0E14\u0E35', 'prose'), []);
+});
+
+test('a form feed at the start of a line is a page break; elsewhere it is medium', () => {
+  assert.deepEqual(kinds('\fdef main(): pass'), []);
+  assert.deepEqual(checkText('a = 1\f').map((f) => f.severity), ['medium']);
+});
+
+test('a file with CR-only line ends is read line by line and flagged once', () => {
+  const f = checkText('a = 1\rb = 2\rc\u200B = 3\r');
+  assert.deepEqual(f.map((x) => [x.line, x.severity]), [[1, 'medium'], [3, 'high']]);
+});
+
+test('one variation selector after a Han character is a glyph choice; a run is not', () => {
+  assert.deepEqual(kinds('name = "\u845B\u{E0100}";'), []);
+  assert.deepEqual(kinds('name = "\u845B\uFE00\uFE01";'), ['variation-selector', 'variation-selector']);
+});
+
+test('prose: soft hyphens are fine; isolates around Latin text are medium', () => {
+  assert.deepEqual(kinds('hy\u00ADphen\u00ADation', 'prose'), []);
+  assert.deepEqual(checkText('pay \u2066admin\u2069 now', { mode: 'prose' }).map((f) => f.severity), ['medium', 'medium']);
+});
+
+test('build files with a .txt name and LICENSE.js are code', () => {
+  const { modeFor } = require('../lib/files.js');
+  assert.equal(modeFor('CMakeLists.txt'), 'code');
+  assert.equal(modeFor('requirements-dev.txt'), 'code');
+  assert.equal(modeFor('LICENSE.js'), 'code');
+  assert.equal(modeFor('config/app.properties'), 'code');
+  assert.equal(modeFor('i18n/messages_fr.properties'), 'prose');
+  assert.equal(modeFor('LICENSE.md'), 'prose');
+});
