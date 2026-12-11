@@ -1,0 +1,41 @@
+name: Invisibles check
+description: Flag hidden characters, bidi controls (Trojan Source) and look-alike letters that a pull request adds.
+author: jju1s
+branding:
+  icon: eye-off
+  color: red
+
+inputs:
+  base:
+    description: Git ref or SHA to compare against. Defaults to the pull request's base commit.
+    required: false
+    default: ''
+  strict:
+    description: Also fail on look-alike spaces and directional marks ("true" or "false").
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Check added lines
+      shell: bash
+      env:
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        PR_BASE: ${{ github.event.pull_request.base.sha }}
+      run: |
+        base="${INPUT_BASE:-$PR_BASE}"
+        if [ -z "$base" ]; then
+          echo "::notice title=Invisibles::No base commit to compare against. Set the base input when this runs outside a pull request."
+          exit 0
+        fi
+        if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+          git fetch --no-tags --depth=1 origin "$base" || {
+            echo "::error title=Invisibles::Could not fetch the base commit $base."
+            exit 1
+          }
+        fi
+        args=(check --github --diff "$base..HEAD")
+        if [ "$INPUT_STRICT" = "true" ]; then args+=(--strict); fi
+        node "$GITHUB_ACTION_PATH/bin/invisibles.js" "${args[@]}"

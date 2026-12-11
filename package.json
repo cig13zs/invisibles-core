@@ -1,0 +1,51 @@
+{
+  "name": "invisibles-core",
+  "version": "0.1.0",
+  "description": "Find and remove hidden Unicode characters, bidi controls (Trojan Source) and look-alike letters. Library, CLI and GitHub Action. No dependencies.",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "bin": {
+    "invisibles": "bin/invisibles.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "lib/",
+    "bin/",
+    "action.yml",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "unicode",
+    "invisible-characters",
+    "zero-width",
+    "trojan-source",
+    "bidi",
+    "homoglyph",
+    "confusables",
+    "security",
+    "lint",
+    "github-action"
+  ],
+  "author": "jju1s",
+  "license": "MIT",
+  "funding": {
+    "type": "ko-fi",
+    "url": "https://ko-fi.com/jju1s"
+  },
+  "homepage": "https://github.com/cig13zs/invisibles-core#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cig13zs/invisibles-core.git"
+  },
+  "bugs": {
+    "url": "https://github.com/cig13zs/invisibles-core/issues"
+  }
+}
