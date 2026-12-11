@@ -94,6 +94,10 @@
     }
 
     if (cp >= 0xE0000 && cp <= 0xE007F) return { category: 'tag-char', action: 'strip' };
+    if (cp >= 0x180B && cp <= 0x180F && cp !== 0x180E) return { category: 'variation-selector', action: 'strip' };
+
+    // Half of a surrogate pair with no partner: not a character at all.
+    if (cp >= 0xD800 && cp <= 0xDFFF) return { category: 'control', action: 'strip' };
 
     // Blank-looking fillers and invisible operators. They survive a lot of
     // copy/paste paths and are not part of a normal word.
@@ -102,12 +106,21 @@
       return { category: 'zero-width', action: 'strip' };
     }
 
+    // Anything else Unicode marks as default-ignorable (Hangul fillers, Khmer
+    // inherent vowels, musical formatting, shorthand controls, the rest of the
+    // tag block, and unassigned code points kept for future ones) renders as
+    // nothing, so it is hidden too.
+    if (cp > 0x7F && DEFAULT_IGNORABLE.test(String.fromCodePoint(cp))) {
+      return { category: 'zero-width', action: 'strip' };
+    }
+
     return null;
   }
+  var DEFAULT_IGNORABLE = /^\p{Default_Ignorable_Code_Point}$/u;
 
   // --- emoji sequences ------------------------------------------------------
   // A zero-width joiner, a variation selector or tag characters are also how
-  // ordinary emoji are built: 👨‍👩‍👧 is three people joined by ZWJ, ❤️ is a heart
+  // ordinary emoji are built: \u{1F468}\u200D\u{1F469}\u200D\u{1F467} is three people joined by ZWJ, \u2764\uFE0F is a heart
   // plus VS16, and the England flag is a black flag plus tag letters. Stripping
   // them breaks the emoji, so these exact uses are kept and not flagged.
   // Anything outside them (a joiner between letters, a second selector stacked
@@ -141,7 +154,7 @@
       var cp = cps[i].cp, prev = i > 0 ? cps[i - 1].cp : undefined;
 
       if (cp === 0xFE0F || cp === 0xFE0E) {
-        // One selector right after a pictograph, or a keycap: 1️⃣ is 1 + VS16 + U+20E3.
+        // One selector right after a pictograph, or a keycap: 1\uFE0F\u20E3 is 1 + VS16 + U+20E3.
         var next = i + 1 < cps.length ? cps[i + 1].cp : undefined;
         if (isPicto(prev) || (cp === 0xFE0F && KEYCAP_BASE.test(String.fromCodePoint(prev || 0x20)) && next === 0x20E3)) {
           keep[cps[i].index] = true;
@@ -313,12 +326,12 @@
   function normalizePunctuation(text) {
     if (typeof text !== 'string') return '';
     return text
-      .replace(/[‘’‚‛]/g, "'")
-      .replace(/[“”„‟]/g, '"')
-      .replace(/…/g, '...')
-      .replace(/[—―]/g, '--')
-      .replace(/–/g, '-')
-      .replace(/−/g, '-');
+      .replace(/[\u2018\u2019\u201A\u201B]/g, "'")
+      .replace(/[\u201C\u201D\u201E\u201F]/g, '"')
+      .replace(/\u2026/g, '...')
+      .replace(/[\u2014\u2015]/g, '--')
+      .replace(/\u2013/g, '-')
+      .replace(/\u2212/g, '-');
   }
 
   // applyClean(text, {skip, punctuation}) -> cleanWith, then optional punctuation.
@@ -380,7 +393,9 @@
     0x0406: 'I', 0x0405: 'S', 0x0408: 'J', 0x04C0: 'I',
     0x0391: 'A', 0x0392: 'B', 0x0395: 'E', 0x0396: 'Z', 0x0397: 'H', 0x0399: 'I',
     0x039A: 'K', 0x039C: 'M', 0x039D: 'N', 0x039F: 'O', 0x03A1: 'P', 0x03A4: 'T',
-    0x03A7: 'X', 0x03A5: 'Y', 0x03BF: 'o', 0x03B9: 'i', 0x03C1: 'p'
+    0x03A7: 'X', 0x03A5: 'Y', 0x03BF: 'o', 0x03B9: 'i', 0x03C1: 'p',
+    0x04BB: 'h', 0x0501: 'd', 0x051B: 'q', 0x051D: 'w', 0x0585: 'o', 0x03BD: 'v',
+    0x04AE: 'Y', 0x0261: 'g'
   };
 
   function confusable(cp) {
@@ -621,11 +636,11 @@
       var m;
       while ((m = re.exec(text))) {
         var raw = m[0].replace(/[.,);:!?'"\]]+$/g, '');
-        if (raw) consider(raw, m.index);
+        // A hostname is at most 253 characters; a long dotted chain is not one.
+        if (raw && raw.length <= 2048) consider(raw, m.index);
       }
     }
     collect(/(?:https?:\/\/|www\.)[^\s<>"'`]+/gi);
-    collect(/(?:[a-z0-9-]{1,63}\.)*xn--[a-z0-9-]{1,59}(?:\.[a-z0-9-]{2,63})+/gi);
     collect(/[\p{L}\p{N}][\p{L}\p{N}-]{0,62}(?:\.[\p{L}\p{N}][\p{L}\p{N}-]{0,62})+/gu);
 
     var wordRe = /[\p{L}\p{N}]+/gu, w;
@@ -664,7 +679,26 @@
     return /[{};]|=>|==|::|\b(function|const|let|var|class|def|import|return|if|for|while)\b|#include|\b(public|private|fn|func)\b/.test(line);
   }
 
-  function reviewCode(text) {
+  // Identifier-sized tokens: letters, digits, marks, "_" and "$". A token
+  // with any Latin letter is checked for look-alike letters, so user_\u0430dmin
+  // and process.env.SECR\u0415T are caught while a Russian string stays quiet.
+  var TOKEN_RE = /[\p{L}\p{N}\p{M}_$]+/gu;
+  function tokenHits(content) {
+    var hits = [];
+    TOKEN_RE.lastIndex = 0;
+    var t;
+    while ((t = TOKEN_RE.exec(content))) {
+      var res = wordHits(t[0]);
+      if (!res.length) continue;
+      hits.push({ index: t.index + res[0].indexInWord, hit: res[0], token: t[0], tokenIndex: t.index });
+    }
+    return hits;
+  }
+
+  // reviewCode(text, options) -> review of pasted source or a unified diff.
+  // options.limit caps the number of findings (default 30; pass Infinity for all).
+  function reviewCode(text, options) {
+    var limit = options && options.limit !== undefined ? options.limit : 30;
     var empty = { verdict: 'clean', diff: false, scannedLines: 0, findings: [] };
     if (typeof text !== 'string' || !text) return empty;
     var lines = text.split('\n');
@@ -681,7 +715,7 @@
     var OPEN_PDF = { 0x202A: 1, 0x202B: 1, 0x202D: 1, 0x202E: 1 };
     var OPEN_PDI = { 0x2066: 1, 0x2067: 1, 0x2068: 1 };
     lines.forEach(function (rawLine, lineIndex) {
-      if (findings.length >= 30) return;
+      if (findings.length >= limit) return;
       var line = rawLine.charAt(rawLine.length - 1) === '\r' ? rawLine.slice(0, -1) : rawLine;
       var added = line.charAt(0) === '+' && line.indexOf('+++') !== 0;
       var content = added ? line.slice(1) : line;
@@ -689,10 +723,22 @@
       // look like code and still be the old text, which is not the change.
       var codeLine = diff ? added : looksLikeCode(content);
       var pdfOpen = 0, pdfClose = 0, pdiOpen = 0, pdiClose = 0, firstOpen = 0;
-      for (var idx = 0; idx < line.length && findings.length < 30; ) {
+      for (var idx = 0; idx < line.length && findings.length < limit; ) {
         var cp = line.codePointAt(idx);
         var c = classify(cp);
-        if (c && c.category === 'bidi') {
+        if (cp === 0x0D) {
+          // A carriage return in the middle of a line: many terminals and
+          // viewers jump back to the start and draw over what came before.
+          findings.push({
+            line: lineIndex + 1,
+            column: idx + 1,
+            severity: 'high',
+            kind: 'control',
+            hex: hex(cp),
+            name: nameOf(cp),
+            message: 'Carriage return inside a line. A terminal can draw the rest of the line over what comes before it.'
+          });
+        } else if (c && c.category === 'bidi') {
           var mark = cp === 0x200E || cp === 0x200F || cp === 0x061C;
           if (!mark) {
             findings.push({
@@ -715,7 +761,7 @@
               message: 'Directional mark in code. It can nudge the display order of this line.'
             });
           }
-        } else if (c && codeLine && findings.length < 30) {
+        } else if (c && codeLine) {
           findings.push({
             line: lineIndex + 1,
             column: idx + 1,
@@ -734,7 +780,7 @@
         else if (cp === 0x2069) pdiClose++;
         idx += cp > 0xFFFF ? 2 : 1;
       }
-      if ((pdfOpen > pdfClose || pdiOpen > pdiClose) && findings.length < 30) {
+      if ((pdfOpen > pdfClose || pdiOpen > pdiClose) && findings.length < limit) {
         findings.push({
           line: lineIndex + 1,
           column: firstOpen || 1,
@@ -745,23 +791,49 @@
           message: 'A bidirectional opener on this line is not closed, so the display order can stay flipped.'
         });
       }
-      if (codeLine && findings.length < 30) {
-        var seenWord = {};
-        homoglyphs(content).findings.forEach(function (hit) {
-          if (findings.length >= 30 || seenWord[hit.wordIndex]) return;
-          seenWord[hit.wordIndex] = true;
+      if (codeLine && findings.length < limit && /[^\u0000-\u007F]/.test(content)) {
+        var shift = added ? 1 : 0;
+        var tokens = tokenHits(content);
+        tokens.forEach(function (t) {
+          if (findings.length >= limit) return;
           findings.push({
             line: lineIndex + 1,
-            column: (added ? 1 : 0) + hit.index + 1,
+            column: shift + t.index + 1,
             severity: 'high',
             kind: 'homoglyph',
-            hex: hit.hex,
-            name: hit.name,
-            message: 'Look-alike letter ' + hit.hex + '. The word resembles "' + hit.wordSkeleton + '", and it is not that spelling.'
+            hex: t.hit.hex,
+            name: t.hit.name,
+            message: 'Look-alike letter ' + t.hit.hex + '. "' + t.token.slice(0, 80) + '" reads as "' +
+              skeletonOf(t.token).slice(0, 80) + '", and it is not that spelling.'
+          });
+        });
+        // Hostnames made only of look-alike letters (no Latin letter to compare against).
+        homoglyphs(content).urls.forEach(function (u) {
+          if (findings.length >= limit) return;
+          for (var k = 0; k < tokens.length; k++) {
+            if (tokens[k].index >= u.index && tokens[k].index < u.index + u.raw.length) return;
+          }
+          var at = u.index;
+          for (var j = u.index; j < u.index + u.raw.length; ) {
+            var ch = content.codePointAt(j);
+            if (confusable(ch)) { at = j; break; }
+            j += ch > 0xFFFF ? 2 : 1;
+          }
+          var letter = u.letters[0];
+          findings.push({
+            line: lineIndex + 1,
+            column: shift + at + 1,
+            severity: 'high',
+            kind: 'homoglyph',
+            hex: letter.hex,
+            name: letter.name,
+            message: 'Look-alike letters in the hostname "' + u.host + '". It reads as "' + u.skeleton +
+              '" and is really ' + u.ascii + '.'
           });
         });
       }
     });
+    findings.sort(function (a, b) { return a.line - b.line || a.column - b.column; });
     var verdict = 'clean';
     for (var f = 0; f < findings.length; f++) {
       if (findings[f].severity === 'high') { verdict = 'block'; break; }
@@ -786,6 +858,6 @@
     nameOf: nameOf,
     hex: hex,
     CATEGORIES: CATEGORIES,
-    VERSION: '2.0.1'
+    VERSION: '2.1.0'
   };
 });

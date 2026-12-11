@@ -1,5 +1,5 @@
 name: Invisibles check
-description: Flag hidden characters, bidi controls (Trojan Source) and look-alike letters that a pull request adds.
+description: Catch hidden characters, Trojan Source bidi controls, look-alike letters and hidden prompts in AI agent files.
 author: jju1s
 branding:
   icon: eye-off
@@ -7,35 +7,80 @@ branding:
 
 inputs:
   base:
-    description: Git ref or SHA to compare against. Defaults to the pull request's base commit.
+    description: Git ref or SHA to compare against. By default, the pull request's base, the merge queue's base, or the commit before a push.
     required: false
     default: ''
   strict:
     description: Also fail on look-alike spaces and directional marks ("true" or "false").
     required: false
     default: 'false'
+  config:
+    description: Path to a settings file. By default .invisibles.json is read from the base commit, so a pull request can't loosen its own check.
+    required: false
+    default: ''
+  sarif:
+    description: Write a SARIF report to this path, for github/codeql-action/upload-sarif.
+    required: false
+    default: ''
 
 runs:
   using: composite
   steps:
-    - name: Check added lines
+    - name: Check for hidden characters
       shell: bash
       env:
         INPUT_BASE: ${{ inputs.base }}
         INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_SARIF: ${{ inputs.sarif }}
+        EVENT_NAME: ${{ github.event_name }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
+        MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+        PUSH_BEFORE: ${{ github.event.before }}
       run: |
-        base="${INPUT_BASE:-$PR_BASE}"
-        if [ -z "$base" ]; then
-          echo "::notice title=Invisibles::No base commit to compare against. Set the base input when this runs outside a pull request."
-          exit 0
-        fi
-        if ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-          git fetch --no-tags --depth=1 origin "$base" || {
-            echo "::error title=Invisibles::Could not fetch the base commit $base."
-            exit 1
-          }
-        fi
-        args=(check --github --diff "$base..HEAD")
+        set -uo pipefail
+        cli="$GITHUB_ACTION_PATH/bin/invisibles.js"
+        args=(check --github)
         if [ "$INPUT_STRICT" = "true" ]; then args+=(--strict); fi
-        node "$GITHUB_ACTION_PATH/bin/invisibles.js" "${args[@]}"
+        if [ -n "$INPUT_CONFIG" ]; then args+=(--config "$INPUT_CONFIG"); fi
+        if [ -n "$INPUT_SARIF" ]; then args+=(--sarif "$INPUT_SARIF"); fi
+
+        base="$INPUT_BASE"
+        if [ -z "$base" ]; then
+          case "$EVENT_NAME" in
+            pull_request|pull_request_target) base="$PR_BASE" ;;
+            merge_group) base="$MERGE_GROUP_BASE" ;;
+            push)
+              if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+                base="$PUSH_BEFORE"
+              fi ;;
+          esac
+        fi
+
+        if [ -z "$base" ]; then
+          echo "::notice title=Invisibles::No base commit for a ${EVENT_NAME} event, so every tracked file is checked."
+          node "$cli" "${args[@]}" --all
+          exit $?
+        fi
+
+        if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+          if ! git fetch --no-tags --depth=1 origin "$base" 2>/dev/null; then
+            if [ -n "$INPUT_BASE" ]; then
+              echo "::error title=Invisibles::Could not fetch the base \"$base\". Check the base input, or use fetch-depth: 0 in actions/checkout."
+              exit 2
+            fi
+            echo "::notice title=Invisibles::The base commit $base is no longer on the remote (for example after a force push), so every tracked file is checked."
+            node "$cli" "${args[@]}" --all
+            exit $?
+          fi
+        fi
+
+        base_sha="$(git rev-parse --verify --quiet --end-of-options "${base}^{commit}")" || {
+          echo "::error title=Invisibles::\"$base\" is not a commit."
+          exit 2
+        }
+        if [ "$base_sha" = "$(git rev-parse HEAD)" ]; then
+          echo "::error title=Invisibles::The checked-out commit is the base commit, so there is nothing to compare. With pull_request_target, check out the pull request head: actions/checkout with ref: \${{ github.event.pull_request.head.sha }}."
+          exit 1
+        fi
+        node "$cli" "${args[@]}" --diff "${base_sha}..HEAD"

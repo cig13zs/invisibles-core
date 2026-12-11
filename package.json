@@ -1,20 +1,24 @@
 {
   "name": "invisibles-core",
   "version": "0.1.0",
-  "description": "Find and remove hidden Unicode characters, bidi controls (Trojan Source) and look-alike letters. Library, CLI and GitHub Action. No dependencies.",
-  "main": "index.js",
+  "description": "Catch hidden Unicode before it ships: zero-width characters, Trojan Source bidi controls, look-alike letters and prompts hidden in AI agent files. Library, CLI, pre-commit hook and GitHub Action. No dependencies.",
+  "main": "node.js",
   "types": "index.d.ts",
   "bin": {
     "invisibles": "bin/invisibles.js"
   },
   "files": [
     "index.js",
+    "index.mjs",
+    "node.js",
     "index.d.ts",
     "lib/",
     "bin/",
     "action.yml",
+    ".pre-commit-hooks.yaml",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "test": "node --test"
@@ -23,16 +27,22 @@
     "node": ">=18"
   },
   "keywords": [
-    "unicode",
-    "invisible-characters",
-    "zero-width",
-    "trojan-source",
+    "agents-md",
+    "ascii-smuggling",
     "bidi",
-    "homoglyph",
     "confusables",
-    "security",
+    "github-action",
+    "homoglyph",
+    "invisible-characters",
     "lint",
-    "github-action"
+    "mcp",
+    "pre-commit",
+    "prompt-injection",
+    "sarif",
+    "security",
+    "trojan-source",
+    "unicode",
+    "zero-width"
   ],
   "author": "jju1s",
   "license": "MIT",
@@ -47,5 +57,19 @@
   },
   "bugs": {
     "url": "https://github.com/cig13zs/invisibles-core/issues"
+  },
+  "module": "index.mjs",
+  "browser": "index.js",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./node.js"
+    },
+    "./core": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./package.json": "./package.json"
   }
 }

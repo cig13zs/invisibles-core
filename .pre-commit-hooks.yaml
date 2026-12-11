@@ -1,0 +1,6 @@
+- id: invisibles
+  name: invisibles
+  description: Flag hidden characters, bidi controls (Trojan Source) and look-alike letters.
+  entry: invisibles check
+  language: node
+  types: [text]
